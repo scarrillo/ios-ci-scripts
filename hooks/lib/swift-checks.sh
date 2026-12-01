@@ -83,10 +83,11 @@ swift_checks_tools() {
 # NUL: files added or modified in the staged content (no argument), or in
 # commit $1 compared with its first parent. Skips symlinks, and for a merge,
 # files whose content matches another parent (brought in unchanged by the
-# merge; a heuristic, not a detector for hand-resolved conflicts).
+# merge; a heuristic, not a detector for hand-resolved conflicts). Returns 1,
+# printing nothing, when git can't list them.
 swift_checks_files() {
-    local rev=$1 meta file mode blob parent inherited merge_head base
-    local diff_args=() others=()
+    local rev=$1 meta file mode blob parent merge_head base path size list status=0
+    local diff_args=() others=() batch=()
     if [ -z "$rev" ]; then
         diff_args=(--cached)
         merge_head=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)
@@ -102,7 +103,31 @@ swift_checks_files() {
             others+=("$parent")
         done < <(git rev-parse "$rev^@" | tail -n +2)
     fi
-    git diff "${diff_args[@]}" --raw --no-abbrev -z --no-renames --no-ext-diff --diff-filter=ACM |
+    # Git's output goes to a file, not a pipe, so a failure isn't lost
+    list=$(mktemp "${TMPDIR:-/tmp}/swift-checks.XXXXXX") || return 1
+    if [ ${#others[@]} -eq 0 ]; then
+        git diff "${diff_args[@]}" --raw --no-abbrev -z --no-renames --no-ext-diff --diff-filter=ACM > "$list" ||
+            status=1
+    elif swift_checks_changed_from_all "$rev" "${others[@]}"; then
+        # Name the kept files about 128K characters per call (at most 512 KiB
+        # in UTF-8), well under macOS's 1 MiB argument limit
+        size=0
+        for path in "${SWIFT_CHANGED[@]}" ""; do
+            if [ ${#batch[@]} -gt 0 ] && { [ -z "$path" ] || [ $((size + ${#path})) -gt 131072 ]; }; then
+                git --literal-pathspecs diff "${diff_args[@]}" --raw --no-abbrev -z --no-renames --no-ext-diff \
+                    --diff-filter=ACM -- "${batch[@]}" >> "$list" || status=1
+                batch=()
+                size=0
+            fi
+            if [ -n "$path" ]; then
+                batch+=("$path")
+                size=$((size + ${#path} + 1))
+            fi
+        done
+    else
+        status=1
+    fi
+    if [ "$status" -eq 0 ]; then
         while IFS= read -r -d '' meta && IFS= read -r -d '' file; do
             case "$file" in
                 *.swift) ;;
@@ -114,37 +139,88 @@ swift_checks_files() {
                 echo "warning: $file is a symlink, so it was not formatted or linted." >&2
                 continue
             fi
-            inherited=false
-            for parent in "${others[@]}"; do
-                if [ "$(git rev-parse -q --verify "$parent:$file" 2>/dev/null)" = "$blob" ]; then
-                    inherited=true
-                    break
-                fi
-            done
-            if $inherited; then
+            printf '%s\t%s\0' "$blob" "$file"
+        done < "$list"
+    fi
+    rm -f "$list"
+    return "$status"
+}
+
+# Set SWIFT_CHANGED to the Swift files whose content in the staged content
+# (an empty $1) or in commit $1 differs from every parent: the first parent
+# and the others named after $1. One diff per parent, not one lookup per
+# file, so a merge that brings in thousands of files stays fast. Each list
+# names a path once, so a path in every list appears that many times in a
+# row once sorted. Returns 1 when git can't list them.
+swift_checks_changed_from_all() {
+    local rev=$1 file parent names lists prev="" count=0 status=0
+    lists=$#
+    shift
+    SWIFT_CHANGED=()
+    names=$(mktemp "${TMPDIR:-/tmp}/swift-checks.XXXXXX") || return 1
+    if [ -z "$rev" ]; then
+        git diff --cached --name-only -z --no-renames --no-ext-diff --diff-filter=ACM > "$names" || status=1
+        for parent in "$@"; do
+            git diff --cached --name-only -z --no-renames --no-ext-diff "$parent" >> "$names" || status=1
+        done
+    else
+        git diff --name-only -z --no-renames --no-ext-diff --diff-filter=ACM "$rev^1" "$rev" > "$names" || status=1
+        for parent in "$@"; do
+            git diff --name-only -z --no-renames --no-ext-diff "$parent" "$rev" >> "$names" || status=1
+        done
+    fi
+    if [ "$status" -eq 0 ] && LC_ALL=C sort -z -o "$names" "$names"; then
+        while IFS= read -r -d '' file; do
+            if [ "$count" -gt 0 ] && [ "$file" = "$prev" ]; then
+                count=$((count + 1))
                 continue
             fi
-            printf '%s\t%s\0' "$blob" "$file"
-        done
+            swift_checks_keep_changed
+            prev=$file
+            count=1
+        done < "$names"
+        swift_checks_keep_changed
+    else
+        status=1
+    fi
+    rm -f "$names"
+    return "$status"
+}
+
+# Add prev to SWIFT_CHANGED when it is a Swift file that every list named.
+# Filtering here rather than with a '*.swift' pathspec keeps it working
+# when GIT_LITERAL_PATHSPECS is set.
+swift_checks_keep_changed() {
+    case "$prev" in
+        *.swift) [ "$count" -eq "$lists" ] && SWIFT_CHANGED+=("$prev") ;;
+    esac
+    return 0
 }
 
 # Split the files from swift_checks_files into SWIFT_FULL, whose working
 # copy is the content being checked, and SWIFT_PARTIAL, whose working copy
 # differs (unstaged changes, or now a symlink) and is checked from that
-# content instead. Both hold "<blob id><TAB><path>" entries.
+# content instead. Both hold "<blob id><TAB><path>" entries. Returns 1 when
+# git can't list the files.
 swift_checks_classify() {
-    local entry blob file
+    local entry blob file list status=0
     SWIFT_FULL=()
     SWIFT_PARTIAL=()
-    while IFS= read -r -d '' entry; do
-        blob=${entry%%$'\t'*}
-        file=${entry#*$'\t'}
-        if [ ! -L "$file" ] && [ -f "$file" ] && [ "$(git hash-object -- "$file" 2>/dev/null)" = "$blob" ]; then
-            SWIFT_FULL+=("$entry")
-        else
-            SWIFT_PARTIAL+=("$entry")
-        fi
-    done < <(swift_checks_files "$1")
+    list=$(mktemp "${TMPDIR:-/tmp}/swift-checks.XXXXXX") || return 1
+    swift_checks_files "$1" > "$list" || status=1
+    if [ "$status" -eq 0 ]; then
+        while IFS= read -r -d '' entry; do
+            blob=${entry%%$'\t'*}
+            file=${entry#*$'\t'}
+            if [ ! -L "$file" ] && [ -f "$file" ] && [ "$(git hash-object -- "$file" 2>/dev/null)" = "$blob" ]; then
+                SWIFT_FULL+=("$entry")
+            else
+                SWIFT_PARTIAL+=("$entry")
+            fi
+        done < "$list"
+    fi
+    rm -f "$list"
+    return "$status"
 }
 
 # Return 0 when $1, the output of a failed swiftlint lint --force-exclude,
@@ -217,7 +293,10 @@ swift_checks_staged() {
         return 1
     fi
 
-    swift_checks_classify ""
+    if ! swift_checks_classify ""; then
+        echo "Commit blocked: git couldn't list the staged Swift files." >&2
+        return 1
+    fi
     if [ $((${#SWIFT_FULL[@]} + ${#SWIFT_PARTIAL[@]})) -eq 0 ]; then
         echo "No Swift files staged, skipping lint." >&2
         return 0
@@ -278,7 +357,10 @@ swift_checks_marker() {
 swift_checks_commit() {
     local entry file output parent issues=0
 
-    swift_checks_classify "$1"
+    if ! swift_checks_classify "$1"; then
+        echo "warning: git couldn't list the Swift files in this commit, so they weren't checked." >&2
+        return 1
+    fi
     if [ $((${#SWIFT_FULL[@]} + ${#SWIFT_PARTIAL[@]})) -eq 0 ]; then
         return 0
     fi
