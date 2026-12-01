@@ -369,6 +369,48 @@ commit "$T" -m merge;                                    expect "merge with a ne
 check "  but not for the file brought in unchanged" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "Topic.swift"' _ "$OUT")"
 git -C "$T" merge --abort
 
+mkrepo "$T" hooks
+printf "$CLEAN" > "$T/Base.swift"
+git -C "$T" add Base.swift
+commit "$T" -m base
+trunk=$(git -C "$T" rev-parse --abbrev-ref HEAD)
+for name in one two; do
+    git -C "$T" checkout -qb "$name" "$trunk"
+    printf "$LINT_ERROR" > "$T/$name.swift"
+    git -C "$T" add "$name.swift"
+    git -C "$T" -c core.hooksPath=/dev/null commit -qm "$name"
+done
+git -C "$T" checkout -q "$trunk"
+git -C "$T" merge -q --no-commit one two >/dev/null 2>&1
+printf "$LINT_ERROR" > "$T/-dash [x] *.swift"
+git -C "$T" add -- "-dash [x] *.swift"
+commit "$T" -m octopus;                                  expect "octopus merge with a new lint error is blocked" 1 "-dash [x] *.swift"
+check "  but not for files brought in unchanged from either branch" "$(yes_if sh -c '! printf "%s" "$1" | grep -qE "(one|two)\.swift"' _ "$OUT")"
+OUT=$(env PATH="$NOBREW" GIT_LITERAL_PATHSPECS=1 git -C "$T" commit -q -m octopus 2>&1); CODE=$?
+expect "  also with GIT_LITERAL_PATHSPECS set" 1 "-dash [x] *.swift"
+git -C "$T" merge --abort
+
+mkrepo "$T" hooks
+printf "$CLEAN" > "$T/Base.swift"
+git -C "$T" add Base.swift
+commit "$T" -m base
+git -C "$T" checkout -qb incoming
+mkdir -p "$T/Many"
+for i in $(seq 1500); do printf "$CLEAN" > "$T/Many/File$i.swift"; done
+git -C "$T" add Many
+git -C "$T" -c core.hooksPath=/dev/null commit -qm many
+git -C "$T" checkout -q -
+git -C "$T" merge -q --no-ff --no-commit incoming >/dev/null 2>&1
+printf "$LINT_ERROR" > "$T/Resolved.swift"
+git -C "$T" add Resolved.swift
+start=$SECONDS
+commit "$T" -m merge;                                    expect "merge bringing in 1500 files: a new lint error is blocked" 1 "Resolved.swift"
+check "  in under 10s ($((SECONDS - start))s)" "$(yes_if [ $((SECONDS - start)) -lt 10 ])"
+start=$SECONDS
+commit "$T" --no-verify -m merge;                        expect "  finished with --no-verify: post-commit warns" 0 "Resolved.swift"
+check "  in under 10s ($((SECONDS - start))s)" "$(yes_if [ $((SECONDS - start)) -lt 10 ])"
+check "  without checking the files brought in unchanged" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "File[0-9]"' _ "$OUT")"
+
 rm -rf "$T"
 mkdir -p "$T"
 if git -C "$T" init -q --object-format=sha256 2>/dev/null; then

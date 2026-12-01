@@ -85,8 +85,8 @@ swift_checks_tools() {
 # files whose content matches another parent (brought in unchanged by the
 # merge; a heuristic, not a detector for hand-resolved conflicts).
 swift_checks_files() {
-    local rev=$1 meta file mode blob parent inherited merge_head base
-    local diff_args=() others=()
+    local rev=$1 meta file mode blob parent merge_head base i
+    local diff_args=() others=() keep=()
     if [ -z "$rev" ]; then
         diff_args=(--cached)
         merge_head=$(git rev-parse --git-path MERGE_HEAD 2>/dev/null)
@@ -102,7 +102,28 @@ swift_checks_files() {
             others+=("$parent")
         done < <(git rev-parse "$rev^@" | tail -n +2)
     fi
-    git diff "${diff_args[@]}" --raw --no-abbrev -z --no-renames --no-ext-diff --diff-filter=ACM |
+    if [ ${#others[@]} -gt 0 ]; then
+        swift_checks_changed_from_all "$rev" "${others[@]}"
+        keep=("${SWIFT_CHANGED[@]}")
+        if [ ${#keep[@]} -eq 0 ]; then
+            return 0
+        fi
+    fi
+    # For a merge, name the kept files, a few hundred per call so a large
+    # merge stays under the argument length limit
+    i=0
+    while :; do
+        if [ ${#others[@]} -eq 0 ]; then
+            git diff "${diff_args[@]}" --raw --no-abbrev -z --no-renames --no-ext-diff --diff-filter=ACM
+        else
+            git --literal-pathspecs diff "${diff_args[@]}" --raw --no-abbrev -z --no-renames --no-ext-diff \
+                --diff-filter=ACM -- "${keep[@]:i:500}"
+        fi
+        i=$((i + 500))
+        if [ ${#others[@]} -eq 0 ] || [ "$i" -ge ${#keep[@]} ]; then
+            break
+        fi
+    done |
         while IFS= read -r -d '' meta && IFS= read -r -d '' file; do
             case "$file" in
                 *.swift) ;;
@@ -114,18 +135,52 @@ swift_checks_files() {
                 echo "warning: $file is a symlink, so it was not formatted or linted." >&2
                 continue
             fi
-            inherited=false
-            for parent in "${others[@]}"; do
-                if [ "$(git rev-parse -q --verify "$parent:$file" 2>/dev/null)" = "$blob" ]; then
-                    inherited=true
-                    break
-                fi
-            done
-            if $inherited; then
-                continue
-            fi
             printf '%s\t%s\0' "$blob" "$file"
         done
+}
+
+# Set SWIFT_CHANGED to the Swift files whose content in the staged content
+# (an empty $1) or in commit $1 differs from every parent: the first parent
+# and the others named after $1. One diff per parent, not one lookup per
+# file, so a merge that brings in thousands of files stays fast. Each list
+# names a path once, so a path in every list appears that many times in a
+# row once sorted.
+swift_checks_changed_from_all() {
+    local rev=$1 file prev="" count=0 lists=$#
+    shift
+    SWIFT_CHANGED=()
+    while IFS= read -r -d '' file; do
+        if [ "$count" -gt 0 ] && [ "$file" = "$prev" ]; then
+            count=$((count + 1))
+            continue
+        fi
+        swift_checks_keep_changed
+        prev=$file
+        count=1
+    done < <(
+        if [ -z "$rev" ]; then
+            git diff --cached --name-only -z --no-renames --no-ext-diff --diff-filter=ACM
+            for parent in "$@"; do
+                git diff --cached --name-only -z --no-renames --no-ext-diff "$parent"
+            done
+        else
+            git diff --name-only -z --no-renames --no-ext-diff --diff-filter=ACM "$rev^1" "$rev"
+            for parent in "$@"; do
+                git diff --name-only -z --no-renames --no-ext-diff "$parent" "$rev"
+            done
+        fi | LC_ALL=C sort -z
+    )
+    swift_checks_keep_changed
+}
+
+# Add prev to SWIFT_CHANGED when it is a Swift file that every list named.
+# Filtering here rather than with a '*.swift' pathspec keeps it working
+# when GIT_LITERAL_PATHSPECS is set.
+swift_checks_keep_changed() {
+    case "$prev" in
+        *.swift) [ "$count" -eq "$lists" ] && SWIFT_CHANGED+=("$prev") ;;
+    esac
+    return 0
 }
 
 # Split the files from swift_checks_files into SWIFT_FULL, whose working
