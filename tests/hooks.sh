@@ -296,6 +296,15 @@ git -C "$T" rm -q --cached Bad.swift
 commit "$T" --no-verify -m bypass;                       expect "--no-verify with only an excluded file: no post-commit warning" 0
 check "  (no warning)" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "wasn.t checked"' _ "$OUT")"
 
+mkrepo "$T" hooks
+printf 'excluded:\n  - Templates\n' >> "$T/.swiftlint.local.yml"
+mkdir -p "$T/Templates"
+printf "$LINT_ERROR" > "$T/Templates/Partial.swift"
+git -C "$T" add Templates
+printf 'let unstaged = 2\n' >> "$T/Templates/Partial.swift"
+commit "$T" -m partial;                                  expect "a partly staged file the config excludes isn't linted" 0
+check "  (no findings for it)" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "Partial.swift (staged)"' _ "$OUT")"
+
 mkdir -p "$WORK/x86bin"
 printf '#!/bin/sh\necho "swiftlint: Bad CPU type in executable" >&2\nexit 126\n' > "$WORK/x86bin/swiftlint"
 chmod +x "$WORK/x86bin/swiftlint"
@@ -304,6 +313,44 @@ printf "$CLEAN" > "$T/Clean.swift"
 git -C "$T" add Clean.swift
 OUT=$(env PATH="$WORK/x86bin:$NOBREW:/opt/homebrew/bin" git -C "$T" commit -qm t 2>&1); CODE=$?
 expect "swiftlint that can't run blocks with a clear message" 1 "can't run"
+git -C "$T" rm -q --cached Clean.swift
+printf 'notes\n' > "$T/README.md"
+git -C "$T" add README.md
+OUT=$(env PATH="$WORK/x86bin:$NOBREW:/opt/homebrew/bin" git -C "$T" commit -qm docs 2>&1); CODE=$?
+expect "a commit without Swift files doesn't need the tools" 0
+check "  (no tool error)" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "can.t run"' _ "$OUT")"
+
+# Selected Command Line Tools: SwiftLint runs with Xcode's toolchain
+if [ -d /Applications/Xcode.app/Contents/Developer ]; then
+    real_swiftlint=$(PATH="$NOBREW:/opt/homebrew/bin" command -v swiftlint)
+    mkdir -p "$WORK/clt"
+    printf '#!/bin/sh\necho /Library/Developer/CommandLineTools\n' > "$WORK/clt/xcode-select"
+    cat > "$WORK/clt/swiftlint" <<EOF
+#!/bin/sh
+echo "\${DEVELOPER_DIR:-unset}" >> "$WORK/developer-dir"
+exec "$real_swiftlint" "\$@"
+EOF
+    chmod +x "$WORK/clt/xcode-select" "$WORK/clt/swiftlint"
+    mkrepo "$T" hooks
+    printf "$CLEAN" > "$T/Clean.swift"
+    git -C "$T" add Clean.swift
+    OUT=$(env -u DEVELOPER_DIR PATH="$WORK/clt:$NOBREW:/opt/homebrew/bin" git -C "$T" commit -qm t 2>&1); CODE=$?
+    expect "Command Line Tools selected: the commit is checked" 0
+    check "  with SwiftLint on Xcode's toolchain" "$(yes_if sh -c '! grep -qv "^/Applications/Xcode.app/Contents/Developer$" "$1" && [ -s "$1" ]' _ "$WORK/developer-dir")"
+    OUT=$(env PATH="$WORK/clt:$NOBREW" DEVELOPER_DIR=/explicit/Developer /bin/bash -c 'source "$1"; swift_checks_toolchain; echo "$DEVELOPER_DIR"' _ "$H/lib/swift-checks.sh")
+    check "  an explicit DEVELOPER_DIR is kept" "$(yes_if [ "$OUT" = /explicit/Developer ])"
+else
+    echo "skip Command Line Tools checks: Xcode isn't installed"
+fi
+
+# A minimal PATH, as a GUI git client has, gains Homebrew's directories
+expected=/usr/bin:/bin
+[ -d /opt/homebrew/bin ] && expected=/opt/homebrew/bin:$expected
+[ -d /usr/local/bin ] && expected=$expected:/usr/local/bin
+OUT=$(env PATH=/usr/bin:/bin /bin/bash -c 'source "$1"; swift_checks_path; echo "$PATH"' _ "$H/lib/swift-checks.sh")
+check "minimal PATH: /opt/homebrew/bin first, /usr/local/bin last ($OUT)" "$(yes_if [ "$OUT" = "$expected" ])"
+OUT=$(env PATH=/usr/local/bin:/usr/bin:/bin /bin/bash -c 'source "$1"; swift_checks_path; echo "$PATH"' _ "$H/lib/swift-checks.sh")
+check "  a PATH that already lists /usr/local/bin keeps its place" "$(yes_if sh -c 'case "$1" in */usr/local/bin:/usr/bin:/bin) exit 0 ;; *) exit 1 ;; esac' _ "$OUT")"
 
 echo "== post-commit.sh (catches commits pre-commit.sh didn't check)"
 mkrepo "$T" hooks
