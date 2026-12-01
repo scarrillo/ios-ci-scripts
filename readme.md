@@ -438,10 +438,10 @@ A checkout without `ci_scripts`, such as a worktree whose submodule isn't initia
 | swift-format failure | **Blocks the commit** when swift-format can't format or check a file, for example with a malformed `.swift-format` |
 | Merges | A file whose content matches another merge parent (brought in unchanged) is skipped, so a merge is checked for the files its resolution changed, including a merge finished with `--no-verify`. A heuristic, not a detector for hand-resolved conflicts |
 | Missing parent config | **Blocks the commit** when `.swiftlint.local.yml` inherits from a file that is missing, because SwiftLint would only warn and lint without the parent's rules |
-| Missing tools | **Blocks the commit** — both tools are required. A `swiftlint` that can't run counts as missing |
-| No Swift files | Skips |
+| Missing tools | **Blocks a commit with Swift files** — both tools are required. A `swiftlint` that can't run counts as missing |
+| No Swift files | Skips, without checking the tools |
 
-Standard-input linting of partly staged files doesn't apply the config's `excluded` paths: a partly staged excluded file is still linted.
+A partly staged file is linted from its staged content on standard input, which doesn't apply the config's `excluded` paths, so the hooks first check its working copy's path with `--force-exclude` and skip it when the config excludes it. A partly staged file whose working copy is missing or a symlink is linted.
 
 ### hooks/post-edit-lint.sh
 
@@ -511,9 +511,9 @@ Optionally, discourage Claude from skipping the checks with permission deny rule
 | SwiftLint | `brew install swiftlint` | All hooks |
 | jq | Included with recent macOS, or `brew install jq` | Claude Code hooks (reads hook input, writes JSON for Claude) |
 
-On Apple Silicon, when `/opt/homebrew/bin` isn't on `PATH` (a session started outside a login shell), the hooks add it first, so an x86_64 tool in `/usr/local/bin` doesn't win. An existing `PATH` that lists it keeps its order. Elsewhere `PATH` is unchanged.
+When `/opt/homebrew/bin` or `/usr/local/bin` isn't on `PATH` (a session started outside a login shell, such as a GUI git client), the hooks add it: `/opt/homebrew/bin` first, so an x86_64 tool in `/usr/local/bin` doesn't win on Apple Silicon, and `/usr/local/bin` last, for Intel Homebrew. An existing `PATH` that lists either keeps its order.
 
-When `swift format` isn't available because the Command Line Tools are selected (`xcode-select -p`), the hooks use Xcode's toolchain if Xcode is installed. A selection that works, or an explicit `DEVELOPER_DIR`, is kept.
+When the Command Line Tools are selected (`xcode-select -p`), the hooks use Xcode's toolchain if Xcode is installed: SwiftLint needs SourceKit, which the Command Line Tools don't ship, and crashes without it even when their `swift format` works. An explicit `DEVELOPER_DIR` is kept.
 
 ### Hook Tests
 

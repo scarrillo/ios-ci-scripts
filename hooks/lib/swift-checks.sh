@@ -6,9 +6,10 @@
 # (Claude Code). Requires Bash 3.2 or newer. Messages go to stderr.
 #
 
-# Sessions started outside a login shell may lack Apple Silicon Homebrew.
-# Add it first so an x86_64 binary in /usr/local/bin, which can't run
-# without Rosetta, doesn't win. A PATH that already lists it is kept as is.
+# Sessions started outside a login shell, such as a GUI git client, may lack
+# Homebrew. Apple Silicon's /opt/homebrew/bin goes first, so an x86_64 binary
+# in /usr/local/bin, which can't run without Rosetta, doesn't win; Intel's
+# /usr/local/bin goes last. A PATH that already lists either keeps its order.
 swift_checks_path() {
     if [ -d /opt/homebrew/bin ]; then
         case ":$PATH:" in
@@ -16,13 +17,20 @@ swift_checks_path() {
             *) export PATH="/opt/homebrew/bin:$PATH" ;;
         esac
     fi
+    if [ -d /usr/local/bin ]; then
+        case ":$PATH:" in
+            *:/usr/local/bin:*) ;;
+            *) export PATH="$PATH:/usr/local/bin" ;;
+        esac
+    fi
 }
 
-# swift-format ships with Xcode's toolchain. When the Command Line Tools are
-# selected and lack it, use Xcode's toolchain if it's installed. A selection
-# that works, or an explicit DEVELOPER_DIR, is kept.
+# SwiftLint loads SourceKit from the selected toolchain, and the Command Line
+# Tools don't ship it: linting crashes (exit 133) even when their
+# swift-format works. When they're selected, use Xcode's toolchain if it's
+# installed. An explicit DEVELOPER_DIR is kept.
 swift_checks_toolchain() {
-    if swift format --version >/dev/null 2>&1 || [ -n "${DEVELOPER_DIR:-}" ]; then
+    if [ -n "${DEVELOPER_DIR:-}" ]; then
         return 0
     fi
     case "$(xcode-select -p 2>/dev/null)" in
@@ -31,6 +39,7 @@ swift_checks_toolchain() {
                 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
             fi ;;
     esac
+    return 0
 }
 
 # Set LINT_ARGS to the SwiftLint config for the current directory
@@ -244,7 +253,7 @@ swift_checks_all_excluded() {
 # SwiftLint reports errors or fails. Otherwise prints only the warnings, so
 # Claude and the terminal see them, and sets LINT_WARNINGS to their count.
 swift_checks_lint() {
-    local entry output failed=false findings="" warnings
+    local entry file output failed=false findings="" warnings
     LINT_WARNINGS=0
     local paths=()
     swift_checks_lint_args
@@ -264,8 +273,17 @@ swift_checks_lint() {
         fi
         findings+="$output"$'\n'
     fi
-    # Standard input doesn't apply the config's `excluded` paths
+    # Standard input doesn't apply the config's `excluded` paths, so check the
+    # working copy's path first: when --force-exclude leaves nothing to lint,
+    # the config excludes the file. A working copy that's missing or a
+    # symlink can't be checked that way, so its staged content is linted.
     for entry in "${SWIFT_PARTIAL[@]}"; do
+        file=${entry#*$'\t'}
+        if [ ! -L "$file" ] && [ -f "$file" ] &&
+            ! output=$(swiftlint lint --force-exclude "${LINT_ARGS[@]}" -- "$file" 2>&1) &&
+            swift_checks_all_excluded "$output"; then
+            continue
+        fi
         output=$(git cat-file blob "${entry%%$'\t'*}" | swiftlint lint --use-stdin "${LINT_ARGS[@]}" 2>&1) || failed=true
         findings+="${output//<nopath>/${entry#*$'\t'} ($1)}"$'\n'
     done
@@ -288,11 +306,8 @@ swift_checks_staged() {
 
     swift_checks_path
     swift_checks_toolchain
-    if ! swift_checks_tools; then
-        echo "Commit blocked: required lint tools are missing." >&2
-        return 1
-    fi
 
+    # Find the Swift files first, so a commit without any never needs the tools
     if ! swift_checks_classify ""; then
         echo "Commit blocked: git couldn't list the staged Swift files." >&2
         return 1
@@ -300,6 +315,11 @@ swift_checks_staged() {
     if [ $((${#SWIFT_FULL[@]} + ${#SWIFT_PARTIAL[@]})) -eq 0 ]; then
         echo "No Swift files staged, skipping lint." >&2
         return 0
+    fi
+
+    if ! swift_checks_tools; then
+        echo "Commit blocked: required lint tools are missing." >&2
+        return 1
     fi
 
     if parent=$(swift_checks_missing_parent); then
