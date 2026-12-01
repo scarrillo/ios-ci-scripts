@@ -147,6 +147,22 @@ swift_checks_classify() {
     done < <(swift_checks_files "$1")
 }
 
+# Return 0 when $1, the output of a failed swiftlint lint --force-exclude,
+# only says that the config's `excluded` paths left no file to lint. Any
+# other line, such as a finding, an error, or a file name with a newline,
+# returns 1.
+swift_checks_all_excluded() {
+    local line found=false
+    while IFS= read -r line; do
+        case "$line" in
+            "Linting Swift files at paths "*) ;;
+            "Error: No lintable files found at paths: "*) found=true ;;
+            *) return 1 ;;
+        esac
+    done <<< "$1"
+    $found
+}
+
 # Run SwiftLint on SWIFT_FULL by path and on SWIFT_PARTIAL from their
 # content, naming those "<path> ($1)". Prints the findings and returns 1 when
 # SwiftLint reports errors or fails. Otherwise prints only the warnings, so
@@ -160,7 +176,16 @@ swift_checks_lint() {
         paths+=("${entry#*$'\t'}")
     done
     if [ ${#paths[@]} -gt 0 ]; then
-        output=$(swiftlint lint "${LINT_ARGS[@]}" -- "${paths[@]}" 2>&1) || failed=true
+        # --force-exclude applies the config's `excluded` paths to the files
+        # named here too. When it excludes them all, SwiftLint fails with "No
+        # lintable files found", which means there is nothing to lint.
+        if ! output=$(swiftlint lint --force-exclude "${LINT_ARGS[@]}" -- "${paths[@]}" 2>&1); then
+            if swift_checks_all_excluded "$output"; then
+                output=""
+            else
+                failed=true
+            fi
+        fi
         findings+="$output"$'\n'
     fi
     # Standard input doesn't apply the config's `excluded` paths

@@ -433,7 +433,7 @@ A checkout without `ci_scripts`, such as a worktree whose submodule isn't initia
 | Files | Added, copied, and modified `.swift` files (a renamed file counts as added), read null-separated so any file name works |
 | swift-format | Auto-formats fully staged files in place and re-stages them. `post-commit.sh` reports formatting differences instead |
 | Partly staged files | A file whose working copy differs from the content being checked, such as a staged file with unstaged changes, is not auto-formatted (warning), because re-staging would commit those changes. That content is linted, not the working copy |
-| SwiftLint | Lints the files — **blocks the commit on errors**. Warnings don't block; they're listed with their count, so Claude sees them in the `git commit` output. Linting covers whole files, so some may predate the commit |
+| SwiftLint | Lints the files — **blocks the commit on errors**. Warnings don't block; they're listed with their count, so Claude sees them in the `git commit` output. Linting covers whole files, so some may predate the commit. Files the config's `excluded:` names aren't linted, so a commit of only those passes |
 | Symlinks | A Swift symlink is skipped with a warning, so formatting can't write through a link. A regular file whose working copy is now a symlink is checked like a partly staged file |
 | swift-format failure | **Blocks the commit** when swift-format can't format or check a file, for example with a malformed `.swift-format` |
 | Merges | A file whose content matches another merge parent (brought in unchanged) is skipped, so a merge is checked for the files its resolution changed, including a merge finished with `--no-verify`. A heuristic, not a detector for hand-resolved conflicts |
@@ -441,7 +441,7 @@ A checkout without `ci_scripts`, such as a worktree whose submodule isn't initia
 | Missing tools | **Blocks the commit** — both tools are required. A `swiftlint` that can't run counts as missing |
 | No Swift files | Skips |
 
-Standard-input linting of partly staged files doesn't apply the config's `excluded` paths.
+Standard-input linting of partly staged files doesn't apply the config's `excluded` paths: a partly staged excluded file is still linted.
 
 ### hooks/post-edit-lint.sh
 
@@ -451,7 +451,7 @@ Standard-input linting of partly staged files doesn't apply the config's `exclud
 |----------|--------|
 | Skips non-`.swift` files | Exits silently |
 | swift-format | Lint-only (no auto-fix) — reports issues to Claude, doesn't block |
-| SwiftLint | Reports errors and warnings to Claude — doesn't block edits |
+| SwiftLint | Reports errors and warnings to Claude — doesn't block edits. A file the config's `excluded:` names isn't linted |
 | Missing tools | Reports to Claude and allows the edit. A `swiftlint` that can't run (for example an x86_64 build without Rosetta) counts as missing, not as a pass |
 | Missing parent config | Reports to Claude when `.swiftlint.local.yml` inherits from a file that is missing, for example an uninitialized submodule |
 
@@ -539,7 +539,7 @@ The hooks contain **no hardcoded path exclusions**. Each project handles exclusi
 
 | Tool | Exclusion method |
 |------|-----------------|
-| SwiftLint | `excluded:` key in `.swiftlint.local.yml` |
+| SwiftLint | `excluded:` key in `.swiftlint.local.yml`, applied to the files the hooks name too (`--force-exclude`) |
 | swift-format | Not natively supported — files are only linted when Claude edits them or stages them for commit |
 
 **Example `.swiftlint.local.yml`** for project-specific exclusions:

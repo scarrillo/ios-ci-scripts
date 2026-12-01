@@ -280,6 +280,22 @@ git -C "$T" merge -q --no-ff --no-commit incoming >/dev/null 2>&1
 commit "$T" -m merge;                                    expect "merge: file brought in unchanged is skipped" 0
 check "merge: incoming file left as merged" "$(yes_if sh -c 'git -C "$1" show HEAD:Incoming.swift | grep -q "^  let"' _ "$T")"
 
+mkrepo "$T" hooks
+printf 'excluded:\n  - Templates\n' >> "$T/.swiftlint.local.yml"
+mkdir -p "$T/Templates"
+printf "$LINT_ERROR" > "$T/Templates/Template.swift"
+git -C "$T" add Templates
+commit "$T" -m template;                                 expect "a commit of only files the config excludes is allowed" 0
+check "  with no post-commit warning" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "wasn.t checked"' _ "$OUT")"
+printf "$LINT_ERROR" > "$T/Templates/Other.swift"
+printf "$LINT_ERROR" > "$T/Bad.swift"
+git -C "$T" add Templates Bad.swift
+commit "$T" -m mixed;                                    expect "with an excluded file staged, a lint error elsewhere is blocked" 1 "Bad.swift"
+check "  and the excluded file isn't linted" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "Other.swift:[0-9]"' _ "$OUT")"
+git -C "$T" rm -q --cached Bad.swift
+commit "$T" --no-verify -m bypass;                       expect "--no-verify with only an excluded file: no post-commit warning" 0
+check "  (no warning)" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "wasn.t checked"' _ "$OUT")"
+
 mkdir -p "$WORK/x86bin"
 printf '#!/bin/sh\necho "swiftlint: Bad CPU type in executable" >&2\nexit 126\n' > "$WORK/x86bin/swiftlint"
 chmod +x "$WORK/x86bin/swiftlint"
@@ -437,6 +453,11 @@ printf 'disabled_rules: [force_cast]\n' > "$O/.swiftlint.local.yml"
 printf "$LINT_ERROR" > "$O/Bad.swift"
 post "$O/Bad.swift"
 expect "uses the edited file's repository config" 0 "swiftlint (Bad.swift): pass"
+printf 'excluded:\n  - Templates\n' >> "$O/.swiftlint.local.yml"
+mkdir -p "$O/Templates"
+printf "$LINT_ERROR" > "$O/Templates/Template.swift"
+post "$O/Templates/Template.swift"
+expect "a file the config excludes is reported as excluded, not linted" 0 "swiftlint (Template.swift): excluded by the config"
 OUT=$(jq -n --arg f "$T/Clean.swift" '{tool_input: {file_path: $f}}' |
     env PATH="$WORK/x86bin:$NOBREW:/opt/homebrew/bin" CLAUDE_PROJECT_DIR="$T" /bin/bash "$H/post-edit-lint.sh" 2>/dev/null)
 check "swiftlint that can't run is reported, not a pass" "$(yes_if sh -c 'printf "%s" "$1" | grep -q "can.t run" && ! printf "%s" "$1" | grep -q "swiftlint (Clean.swift): pass"' _ "$OUT")"
