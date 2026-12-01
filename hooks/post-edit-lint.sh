@@ -93,11 +93,18 @@ fi
 # SwiftLint (single file)
 if $HAS_SWIFTLINT; then
   swift_checks_lint_args
-  LINT_OUTPUT=$(swiftlint lint "${LINT_ARGS[@]}" -- "$FILE_PATH" 2>&1)
+  # --force-exclude: skip the file when the config's `excluded` names it
+  LINT_EXCLUDED=false
+  if ! LINT_OUTPUT=$(swiftlint lint --force-exclude "${LINT_ARGS[@]}" -- "$FILE_PATH" 2>&1) &&
+    swift_checks_all_excluded "$LINT_OUTPUT"; then
+    LINT_EXCLUDED=true
+  fi
   LINT_ERRORS=$(echo "$LINT_OUTPUT" | grep -c ': error:' || true)
   LINT_WARNINGS=$(echo "$LINT_OUTPUT" | grep -c ': warning:' || true)
 
-  if [[ $LINT_ERRORS -gt 0 ]]; then
+  if $LINT_EXCLUDED; then
+    PASSES+="swiftlint ($BASENAME): excluded by the config, not linted"$'\n'
+  elif [[ $LINT_ERRORS -gt 0 ]]; then
     report "swiftlint ($BASENAME): $LINT_ERRORS error(s), $LINT_WARNINGS warning(s)"
     report "$(echo "$LINT_OUTPUT" | grep -E ': (error|warning):' | tail -15)"
   elif [[ $LINT_WARNINGS -gt 0 ]]; then
