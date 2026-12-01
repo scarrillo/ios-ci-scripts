@@ -411,6 +411,53 @@ commit "$T" --no-verify -m merge;                        expect "  finished with
 check "  in under 10s ($((SECONDS - start))s)" "$(yes_if [ $((SECONDS - start)) -lt 10 ])"
 check "  without checking the files brought in unchanged" "$(yes_if sh -c '! printf "%s" "$1" | grep -q "File[0-9]"' _ "$OUT")"
 
+# Long paths: the kept files need more than one argument batch
+mkrepo "$T" hooks
+printf "$CLEAN" > "$T/Base.swift"
+git -C "$T" add Base.swift
+commit "$T" -m base
+git -C "$T" checkout -qb incoming
+long=$(printf 'd%.0s' $(seq 200))
+long="$long/$long/$long"
+mkdir -p "$T/$long"
+for i in $(seq -w 300); do printf "$CLEAN" > "$T/$long/F$i.swift"; done
+git -C "$T" add -- "$long"
+git -C "$T" -c core.hooksPath=/dev/null commit -qm long
+git -C "$T" checkout -q -
+git -C "$T" merge -q --no-ff --no-commit incoming >/dev/null 2>&1
+for i in $(seq -w 300); do printf 'let changed = 1\n' > "$T/$long/F$i.swift"; done
+printf "$LINT_ERROR" > "$T/$long/F001.swift"
+printf "$LINT_ERROR" > "$T/$long/F300.swift"
+git -C "$T" add -- "$long"
+commit "$T" -m merge;                                    expect "merge whose files need several argument batches is blocked" 1
+check "  with a finding from the first batch" "$(yes_if sh -c 'printf "%s" "$1" | grep -q "F001.swift:[0-9]"' _ "$OUT")"
+check "  and from the last batch" "$(yes_if sh -c 'printf "%s" "$1" | grep -q "F300.swift:[0-9]"' _ "$OUT")"
+git -C "$T" merge --abort
+
+# A git failure while listing files blocks rather than skipping them
+mkrepo "$T" hooks
+printf "$LINT_ERROR" > "$T/Bad.swift"
+git -C "$T" add Bad.swift
+printf 'not an index' > "$T/bad-index"
+OUT=$(cd "$T" && env PATH="$NOBREW" GIT_INDEX_FILE="$T/bad-index" ci_scripts/hooks/pre-commit.sh 2>&1); CODE=$?
+expect "unreadable index blocks instead of skipping the staged files" 1 "couldn't list the staged Swift files"
+mkrepo "$T" hooks
+printf "$CLEAN" > "$T/Base.swift"
+git -C "$T" add Base.swift
+commit "$T" -m base
+git -C "$T" checkout -qb incoming
+printf "$CLEAN" > "$T/Incoming.swift"
+git -C "$T" add Incoming.swift
+commit "$T" -m incoming
+git -C "$T" checkout -q -
+git -C "$T" merge -q --no-ff --no-commit incoming >/dev/null 2>&1
+printf "$LINT_ERROR" > "$T/Resolved.swift"
+git -C "$T" add Resolved.swift
+printf '%040d\n' 1 >> "$(git -C "$T" rev-parse --absolute-git-dir)/MERGE_HEAD"
+OUT=$(cd "$T" && env PATH="$NOBREW" ci_scripts/hooks/pre-commit.sh 2>&1); CODE=$?
+expect "merge parent git can't read blocks instead of skipping the staged files" 1 "couldn't list the staged Swift files"
+git -C "$T" merge --abort
+
 rm -rf "$T"
 mkdir -p "$T"
 if git -C "$T" init -q --object-format=sha256 2>/dev/null; then
