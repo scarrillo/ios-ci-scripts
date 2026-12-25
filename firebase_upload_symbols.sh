@@ -34,8 +34,52 @@ if [ -n "$CI_WORKSPACE_PATH" ]; then
 		exit 0
 	fi
 
-	echo "note: Firebase Crashlytics: upload-symbols: cloud: Product: $CI_PRODUCT"
-	"$CI_DERIVED_DATA_PATH/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols" -gsp "$GOOGLE_PLIST" -p ios "$CI_ARCHIVE_PATH/dSYMs/"
+	UPLOAD_SYMBOLS="$CI_DERIVED_DATA_PATH/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols"
+	DSYM_DIR="$CI_ARCHIVE_PATH/dSYMs/"
+
+	if [ ! -x "$UPLOAD_SYMBOLS" ]; then
+		echo "error: Firebase Crashlytics: upload-symbols binary not found at $UPLOAD_SYMBOLS"
+		exit 1
+	fi
+
+	# upload-symbols 3.21+ (firebase-ios-sdk >= 12.12.1) resolves CoreSymbolication
+	# via DEVELOPER_DIR rather than LaunchServices, which avoids a deterministic
+	# SIGSEGV (exit 139) on CI runners with non-default Xcode paths
+	# (see firebase/firebase-ios-sdk#15896).
+	if [ -z "$DEVELOPER_DIR" ] && command -v xcode-select >/dev/null 2>&1; then
+		DEVELOPER_DIR=$(xcode-select -p 2>/dev/null || true)
+	fi
+	if [ -n "$DEVELOPER_DIR" ]; then
+		export DEVELOPER_DIR
+	fi
+
+	UPLOAD_SYMBOLS_VERSION=$("$UPLOAD_SYMBOLS" --version 2>&1 | head -n 1 || true)
+	echo "note: Firebase Crashlytics: upload-symbols: cloud: Product: $CI_PRODUCT (${UPLOAD_SYMBOLS_VERSION:-unknown}, DEVELOPER_DIR=${DEVELOPER_DIR:-unset})"
+
+	# Retry transient crashes or network failures (e.g. intermittent SIGSEGV /
+	# exit 139 from the countingQueue race in firebase/firebase-ios-sdk#17136).
+	MAX_ATTEMPTS=3
+	ATTEMPT=1
+	EXIT_CODE=0
+	while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+		if "$UPLOAD_SYMBOLS" -gsp "$GOOGLE_PLIST" -p ios "$DSYM_DIR"; then
+			EXIT_CODE=0
+			break
+		else
+			EXIT_CODE=$?
+		fi
+
+		if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+			echo "warning: Firebase Crashlytics: upload-symbols exited with code $EXIT_CODE (attempt $ATTEMPT/$MAX_ATTEMPTS); retrying in 2s..."
+			sleep 2
+		fi
+		ATTEMPT=$((ATTEMPT + 1))
+	done
+
+	if [ "$EXIT_CODE" -ne 0 ]; then
+		echo "error: Firebase Crashlytics: upload-symbols failed after $MAX_ATTEMPTS attempts (exit code $EXIT_CODE)"
+		exit "$EXIT_CODE"
+	fi
 else
 	# Skip dSYM upload for Debug builds (faster iteration, no crash symbolication needed)
 	if [ "$CONFIGURATION" = "Debug" ]; then

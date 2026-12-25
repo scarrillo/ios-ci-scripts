@@ -250,7 +250,7 @@ Uploads dSYM files to Firebase Crashlytics for crash symbolication.
 
 | Environment | Behavior |
 |-------------|----------|
-| CI | Uses `upload-symbols` directly from the Firebase SDK checkout |
+| CI | Exports `DEVELOPER_DIR` (via `xcode-select -p` when unset so `upload-symbols` 3.21+ resolves `CoreSymbolication`), logs the `upload-symbols` version, and invokes `upload-symbols` from the Firebase SDK checkout with up to 3 attempts on transient crashes/failures |
 | Local | Uses the Firebase Crashlytics run script from SourcePackages |
 
 The script automatically detects if Firebase is configured by checking for `GoogleService-Info.plist`. If not found, it skips gracefully without failing the build.
